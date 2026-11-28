@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Software Install Approval Assistant
 
 ## Run (2 commands, Python 3.9+, no dependencies, needs internet for live checks)
@@ -72,3 +73,6 @@ Policy covers 7 tools only; KEV matching is by name substring (can false-match);
 - **Why not let AI decide:** requester text can steer it (scenario 9). The deterministic engine owns the decision; AI adds a second opinion that can only make us more cautious.
 - **Eval harness:** `python3 tests/run_eval.py` checks the 9 scenarios, 4 adversarial injection cases, AI-output validation and the ratchet invariants (run it in CI on every policy change).
 Run with AI: `GROQ_API_KEY=... python run.py`
+=======
+# Install-approver-
+>>>>>>> e35e2b8ba68000064fe92d38dceb3b2e70eb89a6
