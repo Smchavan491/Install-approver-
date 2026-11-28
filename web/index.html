@@ -1,0 +1,43 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Install Approver</title>
+<style>
+body{font:14px system-ui;margin:0;background:#f5f6f8;color:#1a1d21}header{background:#14213d;color:#fff;padding:14px 24px;display:flex;justify-content:space-between;align-items:center}
+main{display:grid;grid-template-columns:1.2fr 1fr;gap:16px;padding:16px 24px}.card{background:#fff;border-radius:8px;padding:14px;box-shadow:0 1px 3px #0002}
+table{width:100%;border-collapse:collapse}td,th{padding:6px 8px;border-bottom:1px solid #eee;text-align:left}tr.r{cursor:pointer}tr.r:hover{background:#f0f4ff}
+.b{padding:2px 8px;border-radius:10px;color:#fff;font-size:12px;font-weight:600}.APPROVED{background:#2a9d4a}.APPROVED_WITH_CONDITIONS{background:#4a8fd6}.REJECTED{background:#d62839}.NEEDS_REVIEW{background:#e08a00}
+input,select,textarea,button{font:inherit;padding:6px;margin:3px 0;width:100%;box-sizing:border-box}button{width:auto;cursor:pointer;padding:6px 12px}
+.f{border-left:4px solid #ccc;padding:4px 8px;margin:4px 0;background:#fafafa}.f.critical{border-color:#d62839}.f.high{border-color:#e08a00}.f.medium{border-color:#e0c000}.ev{color:#666;font-size:12px}
+.stats span{margin-right:14px}
+</style></head><body>
+<header><b>Software Install Approval Assistant</b><span><button onclick="scen()">Run 9 test scenarios</button> <button onclick="rc()">Re-check approved</button></span></header>
+<main><div>
+<div class="card stats" id="stats"></div><br>
+<div class="card"><table><thead><tr><th>#</th><th>Dept</th><th>Software</th><th>Ver</th><th>Outcome</th><th>Score</th></tr></thead><tbody id="rows"></tbody></table></div><br>
+<div class="card"><b>Audit trail</b> <span id="chain"></span><div id="audit" class="ev"></div></div></div>
+<div><div class="card"><b>New request</b>
+<input id="requester" placeholder="requester email"><select id="department"></select><input id="software" placeholder="software"><input id="version" value="latest"><input id="source" value="homebrew"><textarea id="justification" placeholder="justification (untrusted, never used for decisions)"></textarea><button onclick="sub()">Submit</button></div><br>
+<div class="card" id="detail">Select a request.</div></div></main>
+<script>
+const $=id=>document.getElementById(id);let D=[];
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e};
+const badge=d=>{const b=el('span','b '+d,d.replace(/_/g,' '));return b};
+async function api(p,m,b,h){const r=await fetch(p,{method:m||'GET',headers:Object.assign({'Content-Type':'application/json'},h||{}),body:b?JSON.stringify(b):undefined});return r.json()}
+async function load(){D=await api('/api/requests');const t=$('rows');t.replaceChildren();
+ const c={};D.forEach(r=>c[r.final]=(c[r.final]||0)+1);$('stats').replaceChildren(...Object.entries(c).map(([k,v])=>{const s=el('span');s.append(badge(k),' '+v);return s}));
+ D.forEach(r=>{const tr=el('tr','r');tr.onclick=()=>show(r);[r.id,r.request.department,r.request.software,r.request.version].forEach(x=>tr.append(el('td',0,x)));
+  const td=el('td');td.append(badge(r.final));if(r.overridden)td.append(' ✎');tr.append(td,el('td',0,r.result.score));t.append(tr)});
+ const a=await api('/api/audit');$('chain').textContent=a.chain_valid?'(hash chain valid ✓)':'(CHAIN BROKEN ✗)';
+ $('audit').replaceChildren(...a.entries.slice(0,8).map(e=>el('div',0,`${e.ts} ${e.actor} ${e.action} #${e.req_id} ${e.detail}`)))}
+function show(r){const d=$('detail');d.replaceChildren();d.append(el('b',0,`#${r.id} ${r.request.software} (${r.request.version}) from ${r.request.source}`),el('br'),badge(r.final),' system said: ',badge(r.result.decision),el('p',0,'Justification (untrusted): '+r.request.justification),el('b',0,'Why'));
+ r.result.reasons.forEach(x=>d.append(el('div','f',x)));
+ const a=r.result.ai;if(a&&a.status==='ok'){d.append(el('b',0,'AI reviewer (advisory) — verdict: '+a.verdict),el('div','f',a.summary));a.questions.forEach(q=>d.append(el('div','f','? '+q)))}else d.append(el('div','ev','AI reviewer: '+(a?a.status:'n/a')));
+ if(r.result.conditions.length){d.append(el('b',0,'Conditions'));r.result.conditions.forEach(x=>d.append(el('div','f',x)))}
+ d.append(el('b',0,'All findings / evidence'));r.result.findings.forEach(f=>{const x=el('div','f '+f.severity);x.append(el('b',0,f.check+' ['+f.severity+'] '),f.detail);if(f.evidence)x.append(el('div','ev',f.evidence));d.append(x)});
+ d.append(el('hr'),el('b',0,'Human override'));
+ const tk=el('input');tk.placeholder='reviewer token';const rv=el('input');rv.placeholder='reviewer name';const sl=el('select');['APPROVED','APPROVED_WITH_CONDITIONS','REJECTED'].forEach(o=>sl.append(el('option',0,o)));const rs=el('textarea');rs.placeholder='reason (required)';
+ const bt=el('button',0,'Apply override');bt.onclick=async()=>{const x=await api(`/api/requests/${r.id}/override`,'POST',{reviewer:rv.value,decision:sl.value,reason:rs.value},{'X-Reviewer-Token':tk.value});if(x.error)alert(x.error);else load()};
+ d.append(tk,rv,sl,rs,bt)}
+async function sub(){const b={};['requester','department','software','version','source','justification'].forEach(k=>b[k]=$(k).value);const x=await api('/api/requests','POST',b);if(x.error)alert(x.error);await load()}
+async function scen(){await api('/api/scenarios','POST');load()}
+async function rc(){const t=prompt('reviewer token');const x=await api('/api/recheck','POST',{},{'X-Reviewer-Token':t});alert(JSON.stringify(x));load()}
+['Engineering','Finance','Sales','HR','Marketing','Network Engineering','IT','Legal','Other'].forEach(d=>$('department').append(el('option',0,d)));load();
+</script></body></html>

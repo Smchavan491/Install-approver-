@@ -1,0 +1,20 @@
+{
+  "departments": ["Engineering","Finance","Sales","HR","Marketing","Network Engineering","IT","Legal","Other"],
+  "trusted_sources": ["homebrew"],
+  "banned_categories": {
+    "remote_access": "Remote-desktop tools give a third party control of a managed device; heavily abused in social engineering/fraud.",
+    "p2p": "P2P clients bypass egress controls and expose the device to untrusted peers and malware.",
+    "anonymizer": "Anonymizing browsers defeat DLP/proxy monitoring and hide exfiltration."
+  },
+  "max_major_versions_behind": 2,
+  "recent_kev_days": 30,
+  "tools": {
+    "visualstudiocode": {"name":"Visual Studio Code","tier":"allowed","category":"editor","cask":"visual-studio-code","kev":["Microsoft Visual Studio Code"],"official_domains":["code.visualstudio.com","microsoft.com"]},
+    "googlechrome": {"name":"Google Chrome","tier":"allowed","category":"browser","cask":"google-chrome","kev":["Chromium","Chrome"],"official_domains":["google.com","dl.google.com"],"min_major":130,"note":"Browsers must stay on current release; old pins are unpatched."},
+    "anydesk": {"name":"AnyDesk","tier":"banned","category":"remote_access","cask":"anydesk","kev":["AnyDesk"],"alternative":"Use the IT-approved remote support tool, or have the customer share via a managed meeting platform."},
+    "qbittorrent": {"name":"qBittorrent","tier":"banned","category":"p2p","cask":"qbittorrent","kev":["qBittorrent"],"alternative":"Download ISOs directly from the distro mirror via browser."},
+    "dockerdesktop": {"name":"Docker Desktop","tier":"restricted","category":"virtualization","cask":"docker","kev":["Docker"],"allowed_departments":["Engineering","IT"],"review_required":true,"official_domains":["docker.com"],"conditions":["Installs privileged helper (root)","Image pulls only from approved registries","Commercial licence required (>250 staff)","Enable Docker Scout/CVE scanning"]},
+    "wireshark": {"name":"Wireshark","tier":"restricted","category":"network_capture","cask":"wireshark","kev":["Wireshark"],"allowed_departments":["Network Engineering","IT"],"official_domains":["wireshark.org"],"conditions":["Captures may contain credentials/PII: store only on encrypted disk","No capture of traffic outside own device/lab without ticket","ChmodBPF helper requires admin approval"]},
+    "torbrowser": {"name":"Tor Browser","tier":"banned","category":"anonymizer","cask":"tor-browser","kev":["Tor"],"alternative":"Use the corporate research proxy / managed browser."}
+  }
+}
