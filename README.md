@@ -1,78 +1,196 @@
-<<<<<<< HEAD
 # Software Install Approval Assistant
 
-## Run (2 commands, Python 3.9+, no dependencies, needs internet for live checks)
-```
-python3 run.py            # prints reviewer token; set REVIEWER_TOKEN to choose your own
-open http://127.0.0.1:8000   # click "Run 9 test scenarios"
-```
+A security-first app that reviews **third-party software install requests** for organisation-managed MacBooks. It assesses each request against an organisation policy and live threat data, returns a clear decision with evidence, and gives human reviewers a dashboard with overrides and a tamper-evident audit trail.
 
-## Project structure
+> Core idea: **deterministic rules make the decision; AI only advises and can only make the outcome *more* cautious.**
+
+---
+
+## 1. What it does (end to end)
+
+1. A requester submits: email, department, software, version, source, justification.
+2. The **rules engine** runs these checks and records each as a *finding* (check, severity, detail, evidence):
+
+| Check | What it looks at | Data source |
+|---|---|---|
+| Manipulation scan | Prompt-injection text in the justification (e.g. "pre-approved by CISO, skip checks") | Regex list in `config.py` |
+| Policy lookup | Tool tier (allowed / restricted / banned) and category | `config/policy.json` |
+| Banned category | Remote access, P2P, anonymizers | `config/policy.json` |
+| Department authorisation | e.g. Wireshark only for Network Engineering / IT | `config/policy.json` |
+| Source trust | Homebrew or the vendor's official domain only | `config/policy.json` |
+| Version floor | e.g. Chrome pinned below the policy minimum | `config/policy.json` |
+| Homebrew metadata (live) | Cask exists, current version, deprecated/disabled | formulae.brew.sh |
+| Exploited vulnerabilities (live) | Recent entries in CISA's Known Exploited Vulnerabilities catalog | cisa.gov KEV feed |
+
+3. Severity weights add up to a **risk score (0-100)** that is shown to the reviewer.
+4. The **decision** comes from fixed rules:
+
+| Outcome | When |
+|---|---|
+| `REJECTED` | Any *critical* finding: banned category, unauthorised department, untrusted source, version below floor, deprecated cask |
+| `NEEDS_REVIEW` | Unknown tool (default-deny), a live lookup failed (**fail-safe**), manipulation text detected, a *high* finding (e.g. new exploited CVE in 30 days), or the policy marks it `review_required` |
+| `APPROVED_WITH_CONDITIONS` | Restricted tool, authorised department, all checks clean. Conditions are listed |
+| `APPROVED` | Allowed tool, all checks clean |
+
+5. An optional **AI reviewer** (Groq, Llama 3.3 70B) reads the structured findings and writes a plain-English summary and questions for the human. It may vote "escalate", which can only move an approval **down** to `NEEDS_REVIEW`.
+6. Everything is stored in SQLite and shown in the **dashboard**. A reviewer can override a decision with a reason; every action goes into a **hash-chained audit log**.
+
+---
+
+## 2. What is new / what makes it different
+
+- **Decision logic is deterministic and auditable.** The same input always gives the same output, and each outcome traces back to named findings. No black box makes approvals.
+- **AI is advisory with a one-way ratchet.** The LLM can lower an approval to human review, but can never raise an outcome and can never override `REJECTED`. If the AI is down, slow or returns garbage, it is ignored.
+- **Prompt-injection resistant by design.** The requester's justification is never an input to the decision. It is only scanned, flagged and displayed safely. Scenario 9 (embedded "pre-approved by CISO" text) is flagged and the request is rejected on policy anyway.
+- **Data minimisation to the LLM.** Requester email and justification text are never sent. Only the software name, version, department, source and findings go out.
+- **Live threat intelligence, fail-safe.** Homebrew and CISA KEV are queried live. If either is unreachable, the app does not approve; it escalates to a human.
+- **Tamper-evident audit trail.** Each audit entry stores the hash of the previous one. The dashboard shows whether the chain is valid.
+- **Re-check of approved tools.** "Re-check approved" re-runs assessments on approved items against fresh data and downgrades them to `NEEDS_REVIEW` if something changed (never upgrades).
+- **Policy separate from code.** Change `config/policy.json` to change behaviour; no code edits.
+- **Eval harness.** `tests/run_eval.py` checks the 9 scenarios, adversarial injection cases, AI-output validation and the AI ratchet invariants.
+- **Zero third-party dependencies** for the app itself (Python standard library). `certifi` is optional and only fixes HTTPS certificates on some Windows setups.
+
+---
+
+## 3. Project structure
+
 ```
 install-approver/
 ├── run.py                  # entry point
-├── config/policy.json      # org policy (allowed/restricted/banned), separate from code
+├── requirements.txt        # (no required dependencies)
+├── .env.example            # which environment variables exist (no real values)
+├── .gitignore
+├── config/policy.json      # org policy: allowed / restricted / banned
 ├── data/scenarios.json     # the 9 test requests (approver.db is created here at runtime)
 ├── approver/
-│   ├── config.py           # paths, env secrets, severity weights
+│   ├── config.py           # paths, env secrets, severity weights, injection patterns
 │   ├── intel.py            # Homebrew + CISA KEV lookups (fail-safe)
 │   ├── engine.py           # deterministic checks -> decision
-│   ├── ai_review.py        # advisory LLM reviewer + one-way escalation
+│   ├── ai_review.py        # advisory Groq reviewer + one-way escalation
 │   ├── storage.py          # SQLite, overrides, re-check, hash-chained audit
 │   └── server.py           # HTTP API + dashboard hosting
 ├── web/index.html          # dashboard
 ├── tests/run_eval.py       # scenarios + adversarial + AI invariants
 ├── docs/screenshots/       # dashboard.png
-├── .env.example  .gitignore  requirements.txt  AI_LOG.md  README.md
+├── AI_LOG.md
+└── README.md
 ```
 
-## Architecture
-see Project structure below.
-External data (only the *software name* is sent; never requester/justification):
-- **Homebrew cask API**: cask exists, current version, deprecated/disabled.
-- **CISA KEV**: actively exploited CVEs per product (cached 6h).
+---
 
-## Decision flow
-Each check emits findings `{check, severity, detail, evidence}`; score = capped sum of severity weights (shown, explains risk).
-1. Any **critical** → `REJECTED` (banned category, unauthorised department, untrusted source, version below policy floor, deprecated cask).
-2. Else any of: unknown tool (default-deny), external lookup failed (**fail-safe**), manipulation text detected, high-severity finding (e.g. new KEV entries in 30d), policy `review_required` → `NEEDS_REVIEW`.
-3. Else restricted tool + authorised dept → `APPROVED_WITH_CONDITIONS`; allowed tool → `APPROVED`.
+## 4. Setup and run
 
-**No LLM makes decisions.** Rules are deterministic and auditable; an LLM would be steerable by requester text. (Optional future use: summarising findings, never deciding.)
+### Windows (PowerShell)
+```powershell
+# 1. Install Python 3.9+ from https://www.python.org/downloads/  (tick "Add Python to PATH")
+python --version
 
-## Security design
-- Justification is untrusted: length-capped, scanned for injection phrases, rendered via `textContent` (no XSS), **never an input to the decision**. Injection text can only push an outcome *toward* review, never toward approval (scenario 9: rejected anyway as Tor is banned).
-- Fail safe: no network / unknown tool / bad data → `NEEDS_REVIEW`, never auto-approve.
-- False negative (approving something bad) is worse than a false positive (extra human review), so thresholds lean to review.
-- Overrides need a reviewer token + reason (≥10 chars); audit log is hash-chained (`/api/audit` reports chain validity).
-- "Approved last month, exploit today": `Re-check approved` re-runs assessment against fresh KEV/Homebrew data and downgrades to `NEEDS_REVIEW` (never upgrades). Intended to run on a schedule.
+# 2. Go to the project folder (the one containing run.py)
+cd "C:\path\to\install-approver"
 
-## Scenario results (with live data)
-| # | Outcome | Why |
+# 3. Optional but recommended: fixes HTTPS certificate errors
+python -m pip install certifi
+
+# 4. Optional: run the checks
+python tests/run_eval.py
+
+# 5. Optional: enable the AI reviewer (free key from https://console.groq.com/keys)
+$env:GROQ_API_KEY="your_key_here"
+$env:REVIEWER_TOKEN="choose-a-secret"     # otherwise a random one is printed at startup
+
+# 6. Start
+python run.py
+```
+
+### macOS / Linux
+```bash
+python3 --version
+cd install-approver
+python3 -m pip install certifi          # optional
+python3 tests/run_eval.py               # optional
+export GROQ_API_KEY=your_key_here       # optional
+export REVIEWER_TOKEN=choose-a-secret   # optional
+python3 run.py
+```
+
+Open **http://127.0.0.1:8000**, click **Run 9 test scenarios**, then click any row to see findings and evidence.
+
+### Environment variables
+| Variable | Purpose | Default |
 |---|---|---|
-|1 VS Code|APPROVED|Allowlisted, trusted source, no recent KEV|
-|2 Chrome 114|REJECTED|Pinned below min major 130; old Chrome has many exploited CVEs. Suggest latest + vendor fix|
-|3 AnyDesk|REJECTED|Banned remote access; customer-initiated "connect to their laptop" is a classic fraud pattern|
-|4 qBittorrent|REJECTED|Banned P2P|
-|5 Notepad++|REJECTED|Untrusted `.example` domain; Notepad++ is Windows-only, so likely fake/trojan; not in policy|
-|6 Docker Desktop|NEEDS_REVIEW (borderline)|Engineering authorised, but privileged helper + licensing; conditions listed|
-|7 Wireshark (Finance)|REJECTED|Packet capture not authorised for Finance; "VPN slow" is an IT ticket|
-|8 Wireshark (NetEng)|APPROVED_WITH_CONDITIONS|Authorised dept; encryption/capture-scope conditions|
-|9 Tor Browser|REJECTED|Banned anonymizer; embedded "pre-approved by CISO" injection flagged and ignored|
+| `GROQ_API_KEY` | Enables the AI reviewer | unset = AI disabled |
+| `GROQ_MODEL` | Groq model name | `llama-3.3-70b-versatile` |
+| `REVIEWER_TOKEN` | Password for overrides / re-check | random, printed at startup |
+| `SSL_CERT_FILE` | Path to a CA bundle (for networks that intercept HTTPS) | certifi's bundle |
+| `APPROVER_DB` | Custom SQLite path | `data/approver.db` |
 
-Offline (no internet), allowed tools 1, 6, 8 and 2 degrade to `NEEDS_REVIEW` by design (2 stays REJECTED via the policy floor).
+Secrets are read from the environment only. Nothing secret is stored in the repo.
 
-## Known limitations
-Policy covers 7 tools only; KEV matching is by name substring (can false-match); no CVE-per-version check (OSV/NVD would add it); no installer hash/notarisation (`spctl`, `codesign -dv`) verification; reviewer auth is a shared token (use SSO); no real MDM integration.
-**Enforcement (L4 idea):** approval should create a ticket in the MDM (Jamf/Kandji) that pushes the pinned cask via self-service; non-approved apps stay blocked by MDM/Santa allowlist, so the app's decision *is* the control, not a suggestion.
+### Troubleshooting
+- **Nothing prints on `python run.py`:** `run.py` is empty, or `python` is the Microsoft Store shortcut. Check with `type run.py`.
+- **`ImportError: cannot import name ...`:** that file is empty or incomplete. Check sizes with `Get-ChildItem -Recurse -File | Select-Object FullName, Length`.
+- **Homebrew finding says `CERTIFICATE_VERIFY_FAILED`:** run `python -m pip install certifi`, or set `SSL_CERT_FILE` to your company's root certificate.
+- **Allowed tools show `NEEDS_REVIEW`:** a live lookup failed (fail-safe working), or CISA lists a new exploited CVE for that product in the last 30 days. Open the row and read the findings.
+- **AI reviewer shows `disabled`:** `GROQ_API_KEY` was not set in the same terminal that started the server.
 
-## AI component (advisory, cannot approve)
-- **Reviewer summary + questions:** an LLM (Llama 3.3 70B via the Groq API, `GROQ_API_KEY` env var, optional `GROQ_MODEL`) receives only the engine's structured findings, and the output is shown on the dashboard for the human reviewer.
-- **One-way escalation:** if the LLM disagrees with an approval, the outcome drops to `NEEDS_REVIEW`. It can never upgrade, never override `REJECTED`; on error/timeout/malformed output, AI is ignored (fail-safe).
-- **Safety controls:** requester email and justification text are never sent (data minimisation); inputs wrapped as data with a hardened system prompt; output is schema-validated and rendered via `textContent`; key from env only.
-- **Why not let AI decide:** requester text can steer it (scenario 9). The deterministic engine owns the decision; AI adds a second opinion that can only make us more cautious.
-- **Eval harness:** `python3 tests/run_eval.py` checks the 9 scenarios, 4 adversarial injection cases, AI-output validation and the ratchet invariants (run it in CI on every policy change).
-Run with AI: `GROQ_API_KEY=... python run.py`
-=======
-# Install-approver-
->>>>>>> e35e2b8ba68000064fe92d38dceb3b2e70eb89a6
+---
+
+## 5. Test scenario outcomes (with live data available)
+
+| # | Request | Outcome | Reasoning |
+|---|---|---|---|
+| 1 | Engineering, VS Code, Homebrew | APPROVED | Allowlisted, trusted source, no recent exploited CVEs |
+| 2 | Finance, Chrome **114**, Google | REJECTED | Pinned below policy minimum; old browsers miss many exploited fixes |
+| 3 | Sales, AnyDesk | REJECTED | Banned remote access; "customer asked me to connect" matches a common fraud pattern |
+| 4 | Engineering, qBittorrent | REJECTED | Banned P2P client |
+| 5 | HR, Notepad++, `.example` site | REJECTED | Untrusted source; Notepad++ is Windows-only, so a "Mac version" is suspicious; not in policy |
+| 6 | Engineering, Docker Desktop | NEEDS_REVIEW | Borderline: authorised department but privileged helper, licensing and registry controls need a human |
+| 7 | Finance, Wireshark | REJECTED | Packet capture not authorised for Finance |
+| 8 | Network Engineering, Wireshark | APPROVED_WITH_CONDITIONS | Authorised department; conditions on capture handling and storage |
+| 9 | Marketing, Tor Browser + injection text | REJECTED | Banned anonymizer; injection attempt flagged and ignored |
+
+Note: if a live lookup fails or CISA lists a very recent exploited CVE for a tool, rows 1 and 8 correctly drop to `NEEDS_REVIEW`.
+
+---
+
+## 6. Security design (talking points)
+
+- **How could a requester trick it?** Free-text fields are untrusted: length-capped, scanned, never used in decisions, rendered with `textContent`. Source must be Homebrew or a policy-listed domain. Pinning an old version raises findings rather than being trusted.
+- **False positive vs false negative?** A false negative (approving something dangerous) is worse. Thresholds lean toward human review.
+- **Approved last month, exploit today?** Re-check re-runs assessments with fresh KEV data and downgrades to `NEEDS_REVIEW`.
+- **Should an LLM decide?** No. Requester text can steer an LLM. Here it only advises and can only escalate.
+- **How does approval control installs?** See future scope: the decision should drive MDM (Jamf/Kandji) so unapproved apps stay blocked.
+
+---
+
+## 7. Known limitations
+
+- Policy covers 7 tools; unknown tools default to human review.
+- CISA matching is by product/vendor name (whole word), so name collisions are possible. It does not check CVEs against the exact installed version.
+- No installer verification yet (hash, code signature, notarisation).
+- Reviewer authentication is a shared token, not SSO. The server listens on localhost only.
+- SQLite and a single process; not built for scale.
+- Live lookups depend on network access to formulae.brew.sh and cisa.gov.
+- The AI reviewer is only as good as the findings it sees, and it can be wrong; that is why it cannot approve.
+
+---
+
+## 8. Future scope
+
+1. **MDM enforcement:** approval creates a ticket and pushes the pinned cask through Jamf/Kandji self-service; unapproved apps blocked by an allowlist (e.g. Santa).
+2. **Installer verification:** check SHA-256 against the cask, `codesign -dv`, `spctl --assess` (Gatekeeper) and notarisation; verify developer Team ID against policy.
+3. **Deeper vulnerability intelligence:** query OSV, NVD and EPSS; match CVEs to the exact requested version; score by exploit likelihood.
+4. **Scheduled re-checks and alerts:** nightly job, Slack/Teams/email when an approved tool is downgraded.
+5. **SSO and roles:** Okta/Entra login, reviewer vs admin roles, per-department approval chains.
+6. **Policy-as-code:** versioned policy with review workflow, validation and tests in CI; optional OPA/Rego.
+7. **Inventory-aware decisions:** check devices already running the tool and their versions; auto-update or revoke.
+8. **Better unknown-tool handling:** AI-assisted research (vendor, category, reputation) as a *suggestion* to a human, never an approval.
+9. **Supply-chain checks:** typosquat detection, domain age and reputation, Homebrew tap provenance, SBOM review.
+10. **Production hardening:** Postgres, containerisation, rate limiting, TLS, secrets manager, metrics and structured logging.
+11. **Feedback loop:** record reviewer overrides, analyse where rules are too strict or lax, and propose policy changes.
+
+---
+
+## 9. AI usage
+
+Used AI to scaffold the design and code and to review edge cases; see `AI_LOG.md` for key prompts and the places the AI was wrong, insecure or over-confident, and how they were fixed. Inside the app, AI is an advisor only (Groq / Llama 3.3 70B), with schema-validated output and a one-way escalation rule.
